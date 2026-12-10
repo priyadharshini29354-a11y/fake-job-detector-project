@@ -1,6 +1,5 @@
-Flask
-gunicorn
-scikit-learn
-pandas
+streamlit
 numpy
+pandas
+scikit-learn
 joblib
