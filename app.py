@@ -22,7 +22,7 @@ app = Flask(__name__)
 # 1. LOAD DATASET
 # ==========================================
 
-DATASET_FILE = "fake_job_dataset_700.csv"
+DATASET_FILE = "dataset.csv"
 
 df = pd.read_csv(DATASET_FILE)
 
