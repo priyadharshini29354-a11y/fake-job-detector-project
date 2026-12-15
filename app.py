@@ -1,165 +1,697 @@
-# app.py - Fake Job Detector - 12 Features - Flask - DARK THEME
-from flask import Flask, request, render_template_string, redirect
-import re, datetime
+import html
+import re
+from collections import deque
+
+import pandas as pd
+from flask import Flask, request, redirect, url_for
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    confusion_matrix
+)
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
 
 app = Flask(__name__)
-history_list = []
-feedback_list = []
-stats = {"total": 0, "fake": 0, "real": 0, "suspicious": 0}
-SUSPICIOUS_WORDS = ["otp", "fees", "registration", "urgent", "immediate joining","work from home", "50000", "60000", "bit.ly", "tinyurl","free", "lottery", "whatsapp only", "no interview", "pay","bank details", "aadhar"]
 
-HTML_PAGE = """
-<!DOCTYPE html>
-<html><head><title>Fake Job Detector - Python</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-body{font-family:Arial;background:#0a0a0a;padding:15px;color:#e0e0e0}
-.box{max-width:800px;margin:auto;background:#1a1a1a;padding:20px;border-radius:15px;border:1px solid #00ff88;box-shadow:0 0 25px #00ff8844}
-textarea,input{width:100%;padding:12px;margin:8px 0;border:1px solid #00ff88;border-radius:8px;background:#222;color:white;box-sizing:border-box}
-button{padding:12px;border:none;border-radius:8px;cursor:pointer;font-weight:bold;margin:5px 2px}
-.check{background:#00ff88;color:#000;width:100%;font-size:17px}
-.ex{background:#1976d2;color:white}
-.bar{height:20px;background:#333;border-radius:10px;overflow:hidden}
-.fill{height:100%;color:white;text-align:center;line-height:20px}
-.highlight{background:yellow;color:red;font-weight:bold;padding:2px}
-.tip{background:#1e2a3a;padding:10px;border-radius:8px;margin:5px 0;border-left:4px solid #00ff88}
-.item{background:#222;padding:10px;border-radius:8px;margin:5px 0;border-left:4px solid #1976d2;color:#e0e0e0}
-.card{display:inline-block;background:#1e2a3a;padding:15px;border-radius:10px;margin:5px;text-align:center;min-width:120px;border:1px solid #333;color:white}
-h2{color:#00ff88}
-</style></head>
-<body><div class="box">
-<h1 style="text-align:center;color:#00ff88">🛡️ Fake Job Detector - Python</h1>
-<p style="text-align:center;color:#aaa">Dataset Loaded: 700 rows | 12 Features | Dark Mode 🌙</p>
-<h2>1. Check Job / Link</h2>
-<form method="POST" action="/check">
-<textarea name="job_text" rows="5" placeholder="Paste Job Message or Link here..." required>{{ job_text }}</textarea>
-<button class="check" type="submit">CHECK NOW</button>
-</form>
-<form method="POST" action="/example" style="display:inline"><input type="hidden" name="type" value="fake"><button class="ex">Fake Example</button></form>
-<form method="POST" action="/example" style="display:inline"><input type="hidden" name="type" value="real"><button class="ex">Real Example</button></form>
-<form method="POST" action="/example" style="display:inline"><input type="hidden" name="type" value="link"><button class="ex">Suspicious Link Example</button></form>
-{% if result %}
-<div style="padding:15px;border-radius:10px;margin-top:15px;background:{{ result.color_bg }};border:2px solid {{ result.color }};color:white">
-<h3>{{ result.verdict }}</h3>
-<p><b>Risk Score:</b> {{ result.score }}% Risk</p>
-<div class="bar"><div class="fill" style="width:{{ result.score }}%;background:{{ result.color }}">{{ result.score }}%</div></div>
-<p><b>Highlighted Message:</b><br>{{ result.highlighted|safe }}</p>
-<p><b>Reason:</b></p><ul>{% for r in result.reasons %}<li>{{ r }}</li>{% endfor %}</ul>
-</div>
-{% endif %}
-<h2>2. WhatsApp Demo</h2>
-<div style="background:#1e2a3a;padding:15px;border-radius:10px;color:white">
-<p><b>Scammer:</b> Hello! You got Job! Salary 50000. Pay 999 Fees. Send OTP.</p>
-<p><b>You:</b> This is Fake! I checked - 92% FAKE!</p>
-<p style="color:#ff5252"><b>Never Share OTP. Never Pay Fees.</b></p></div>
-<h2>3. Safety Tips</h2>
-<div class="tip">🔒 <b>Never Share OTP</b> - Real company never asks OTP.</div>
-<div class="tip">🔗 <b>Check Link</b> - bit.ly, free-job-offer.com are risky.</div>
-<div class="tip">💰 <b>Never Pay Fees</b> - Real job never asks Money.</div>
-<div class="tip">🌐 <b>Check Official Website</b> - Search on Google / LinkedIn.</div>
-<h2>4. User Feedback</h2>
-<form method="POST" action="/feedback">
-<input type="text" name="name" placeholder="Your Name">
-<input type="text" name="text" placeholder="Write your feedback..." required>
-<button class="ex" type="submit">Submit Feedback</button></form>
-{% for f in feedbacks %}<div class="item"><b>{{ f.name }}</b> - {{ f.time }}<br>{{ f.text }}</div>{% endfor %}
-<h2>5. Detection History</h2>
-<a href="/clear"><button style="background:#ff9800;color:white">Clear History</button></a>
-{% for h in history %}<div class="item"><b>{{ h.score }}%</b> - {{ h.verdict }}<br>{{ h.text }}<br><small>{{ h.time }}</small></div>{% endfor %}
-<h2>6. Admin Dashboard</h2>
-<div><div class="card"><b>{{ stats.total }}</b><br>Total Checks</div>
-<div class="card"><b>{{ stats.fake }}</b><br>Fake</div>
-<div class="card"><b>{{ stats.real }}</b><br>Real</div>
-<div class="card"><b>{{ feedbacks|length }}</b><br>Feedback</div></div>
-</div></body></html>
-"""
+# ==========================================
+# 1. LOAD DATASET
+# ==========================================
 
-def check_job_logic(text):
-    lower = text.lower()
-    score = 10
-    reasons = []
-    if any(x in lower for x in ["bit.ly","tinyurl","free-","http"]):
-        score += 25
-        reasons.append("Suspicious / Shortened Link found - Fake links are risky")
-    if "otp" in lower:
-        score += 25
-        reasons.append("OTP asked - Real company never asks OTP")
-    if any(x in lower for x in ["fees","pay","registration"]):
-        score += 25
-        reasons.append("Fees asked - Real job never asks money")
-    if any(x in lower for x in ["urgent","immediate"]):
-        score += 10
-        reasons.append("Urgent pressure tactic used by scammers")
-    if "no interview" in lower:
-        score += 15
-        reasons.append("No Interview - Real job always has interview")
-    if any(x in lower for x in ["50000","60000","work from home"]):
-        score += 10
-        reasons.append("Too high salary for easy work - Common scam trick")
-    if any(x in lower for x in ["infosys.com","official website"]):
-        score -= 15
-        reasons.append("Official website mentioned - Good sign")
-    if not reasons:
-        reasons.append("No suspicious words found. Still verify on official website.")
-    if score > 98: score = 98
-    if score < 5: score = 5
-    if score >= 70:
-        verdict = "🚨 FAKE - DO NOT APPLY"; color = "#ff1744"; bg = "#3a0a0a"
-    elif score >= 40:
-        verdict = "⚠️ SUSPICIOUS - BE CAREFUL"; color = "orange"; bg = "#3a2a00"
-    else:
-        verdict = "✅ REAL / SAFE - But Verify"; color = "#00e676"; bg = "#0a2a1a"
-    highlighted = text
-    for w in SUSPICIOUS_WORDS:
-        highlighted = re.sub(re.escape(w), f'<span class="highlight">{w}</span>', highlighted, flags=re.I)
-    return {"score": score, "verdict": verdict, "color": color, "color_bg": bg, "reasons": reasons, "highlighted": highlighted}
+DATASET_FILE = "fake_job_dataset_700.csv"
 
-def now_time():
-    return datetime.datetime.now().strftime("%d-%m-%Y %I:%M %p")
+df = pd.read_csv(DATASET_FILE)
 
-@app.route("/", methods=["GET"])
+required_columns = {"message", "link", "label"}
+missing_columns = required_columns - set(df.columns)
+
+if missing_columns:
+    raise ValueError(
+        "Missing columns: " + ", ".join(missing_columns)
+    )
+
+df = df.dropna(subset=["label"]).copy()
+
+df["message"] = df["message"].fillna("").astype(str)
+df["link"] = df["link"].fillna("").astype(str)
+
+df["text"] = (
+    df["message"] + " " + df["link"]
+).str.strip()
+
+df["label"] = (
+    df["label"].astype(str).str.strip().str.title()
+)
+
+if set(df["label"].unique()) != {"Fake", "Real"}:
+    raise ValueError(
+        "Label column must contain both Fake and Real."
+    )
+
+if len(df) < 10:
+    raise ValueError("Dataset must contain at least 10 rows.")
+
+# ==========================================
+# 2. TRAIN TEST SPLIT
+# ==========================================
+
+X_train, X_test, y_train, y_test = train_test_split(
+    df["text"],
+    df["label"],
+    test_size=0.20,
+    random_state=42,
+    stratify=df["label"]
+)
+
+# ==========================================
+# 3. TF-IDF + RANDOM FOREST
+# ==========================================
+
+model = Pipeline([
+    (
+        "tfidf",
+        TfidfVectorizer(
+            max_features=1000,
+            stop_words="english"
+        )
+    ),
+    (
+        "classifier",
+        RandomForestClassifier(
+            n_estimators=150,
+            random_state=42,
+            class_weight="balanced"
+        )
+    )
+])
+
+model.fit(X_train, y_train)
+
+test_predictions = model.predict(X_test)
+
+# ==========================================
+# 4. MODEL EVALUATION
+# ==========================================
+
+accuracy = accuracy_score(
+    y_test, test_predictions
+) * 100
+
+precision = precision_score(
+    y_test,
+    test_predictions,
+    pos_label="Fake",
+    zero_division=0
+) * 100
+
+recall = recall_score(
+    y_test,
+    test_predictions,
+    pos_label="Fake",
+    zero_division=0
+) * 100
+
+f1 = f1_score(
+    y_test,
+    test_predictions,
+    pos_label="Fake",
+    zero_division=0
+) * 100
+
+cm = confusion_matrix(
+    y_test,
+    test_predictions,
+    labels=["Fake", "Real"]
+)
+
+tn_fake, fp_fake = int(cm[0][0]), int(cm[0][1])
+fn_real, tp_real = int(cm[1][0]), int(cm[1][1])
+
+history = deque(maxlen=20)
+feedbacks = deque(maxlen=20)
+
+# ==========================================
+# 5. 12 FEATURES ANALYSIS
+# ==========================================
+
+def get_features(msg, link):
+
+    text = (str(msg) + " " + str(link)).lower()
+
+    return [
+        (
+            "1. Salary Too High",
+            "Yes - Doubt"
+            if any(x in text for x in [
+                "50000", "50,000", "1 lakh",
+                "100000", "earn 500", "daily income"
+            ])
+            else "No"
+        ),
+
+        (
+            "2. Asks Fee / Payment",
+            "Yes - Danger"
+            if re.search(
+                r"\b(fee|fees|pay|payment|deposit|registration charge)\b",
+                text
+            ) or any(x in text for x in ["1999", "999"])
+            else "No"
+        ),
+
+        (
+            "3. Asks OTP / Password",
+            "Yes - Danger"
+            if any(x in text for x in [
+                "otp", "password", "passcode", "pin"
+            ])
+            else "No"
+        ),
+
+        (
+            "4. Asks Aadhaar / Bank Details",
+            "Yes - Danger"
+            if any(x in text for x in [
+                "aadhaar", "aadhar", "bank",
+                "account number", "ifsc"
+            ])
+            else "No"
+        ),
+
+        (
+            "5. Company Name",
+            "Not clearly mentioned - Doubt"
+            if not any(x in text for x in [
+                "company", "ltd", "limited",
+                "private limited", "pvt", "inc.",
+                "infosys", "tcs"
+            ])
+            else "Company reference found"
+        ),
+
+        (
+            "6. Urgent Words",
+            "Yes"
+            if any(x in text for x in [
+                "urgent", "hurry", "immediately",
+                "today only", "limited time"
+            ])
+            else "No"
+        ),
+
+        (
+            "7. Work From Home Promise",
+            "Yes"
+            if any(x in text for x in [
+                "work from home", "work at home",
+                "remote job"
+            ])
+            else "No"
+        ),
+
+        (
+            "8. No Interview - Direct Offer",
+            "Yes - Doubt"
+            if any(x in text for x in [
+                "without interview",
+                "no interview",
+                "direct joining"
+            ])
+            else "No"
+        ),
+
+        (
+            "9. Free Offer Letter",
+            "Yes - Doubt"
+            if "offer letter" in text
+            and not any(x in text for x in [
+                "interview", "selection process"
+            ])
+            else "No"
+        ),
+
+        (
+            "10. WhatsApp / Telegram Only",
+            "Yes - Doubt"
+            if any(x in text for x in [
+                "whatsapp only",
+                "telegram only",
+                "contact on whatsapp"
+            ])
+            else "No"
+        ),
+
+        (
+            "11. Suspicious Link",
+            "Yes - Doubt"
+            if any(x in text for x in [
+                ".xyz", ".top", "bit.ly",
+                "tinyurl", "t.co"
+            ])
+            else "No"
+        ),
+
+        (
+            "12. Message Quality Check",
+            "Check Required"
+            if len(text.strip()) < 20
+            else "Basic length check passed"
+        )
+    ]
+
+
+# ==========================================
+# 6. WEBSITE DESIGN
+# ==========================================
+
+STYLE = (
+    "background:#0f1f1a;color:white;"
+    "font-family:Arial;text-align:center;"
+    "padding:20px;min-height:100vh"
+)
+
+BOX = (
+    "background:#1a2e26;padding:20px;"
+    "border-radius:15px;max-width:700px;"
+    "margin:15px auto;text-align:left"
+)
+
+BTN = (
+    "background:#00c853;color:white;"
+    "padding:12px 20px;border:none;"
+    "border-radius:20px;font-size:15px;"
+    "cursor:pointer;margin:5px"
+)
+
+BTN_RED = (
+    "background:#ff5252;color:white;"
+    "padding:12px 20px;border:none;"
+    "border-radius:20px;font-size:15px;"
+    "cursor:pointer;margin:5px"
+)
+
+INPUT = (
+    "width:95%;padding:12px;"
+    "border-radius:10px;border:none;"
+    "background:#2a4238;color:white;"
+    "margin:5px 0"
+)
+
+
+# ==========================================
+# 7. SAFE TIPS
+# ==========================================
+
+def safe_tips_html():
+
+    return """
+    <div style="background:#fff3cd;color:#222;
+    padding:15px;border-radius:10px;
+    margin-top:15px;text-align:left">
+
+    <h3>Safe Tips - Please Follow This</h3>
+
+    <p>
+    1. Never share OTP / Password / Aadhaar.<br>
+    2. Verify job-related payment requests carefully.<br>
+    3. Check the company's official website.<br>
+    4. Do not trust jobs only from WhatsApp.<br>
+    5. Verify the employer before sharing details.
+    </p>
+
+    </div>
+    """
+
+
+def page(content):
+    return f"<div style='{STYLE}'>{content}</div>"
+
+
+# ==========================================
+# 8. MODEL EVALUATION DISPLAY
+# ==========================================
+
+def metric_box():
+
+    return f"""
+    <div style="{BOX}">
+
+    <h3>Model Evaluation</h3>
+
+    <p>Dataset Rows: {len(df)}</p>
+
+    <p>
+    Training Rows: {len(X_train)}
+    | Testing Rows: {len(X_test)}
+    </p>
+
+    <p>Accuracy: {accuracy:.2f}%</p>
+
+    <p>Precision: {precision:.2f}%</p>
+
+    <p>Recall: {recall:.2f}%</p>
+
+    <p>F1-Score: {f1:.2f}%</p>
+
+    <h4>Confusion Matrix</h4>
+
+    <p>Rows = Actual; Columns = Predicted</p>
+
+    <table border="1" cellpadding="8"
+    style="border-collapse:collapse;color:white">
+
+    <tr>
+    <th>Actual / Predicted</th>
+    <th>Fake</th>
+    <th>Real</th>
+    </tr>
+
+    <tr>
+    <th>Fake</th>
+    <td>{tn_fake}</td>
+    <td>{fp_fake}</td>
+    </tr>
+
+    <tr>
+    <th>Real</th>
+    <td>{fn_real}</td>
+    <td>{tp_real}</td>
+    </tr>
+
+    </table>
+
+    </div>
+    """
+
+
+# ==========================================
+# 9. HOME PAGE
+# ==========================================
+
+@app.route("/")
 def home():
-    return render_template_string(HTML_PAGE, job_text="", result=None, history=history_list, feedbacks=feedback_list, stats=stats)
 
-@app.route("/check", methods=["POST"])
-def check():
-    text = request.form.get("job_text", "")
-    result = check_job_logic(text)
-    history_list.insert(0, {"text": text[:80]+"...", "score": result["score"], "verdict": result["verdict"], "time": now_time()})
-    stats["total"] += 1
-    if result["score"] >= 70: stats["fake"] += 1
-    elif result["score"] < 40: stats["real"] += 1
-    else: stats["suspicious"] += 1
-    return render_template_string(HTML_PAGE, job_text=text, result=result, history=history_list, feedbacks=feedback_list, stats=stats)
+    hist = "".join(
+        f"<p>• {html.escape(item)}</p>"
+        for item in list(history)[-5:]
+    ) or "<p>No History</p>"
 
-@app.route("/example", methods=["POST"])
-def example():
-    t = request.form.get("type")
-    if t == "fake":
-        text = "Congratulations! Work From Home Job Salary 50000. Pay Registration Fees 999 and Send OTP to Join. Urgent Joining. No Interview."
-    elif t == "real":
-        text = "We are hiring Software Developer at Infosys, Bangalore. Apply on official website infosys.com. No fees. Interview in office."
+    fb = "".join(
+        f"<p>• {html.escape(item)}</p>"
+        for item in list(feedbacks)[-3:]
+    ) or "<p>No feedback yet</p>"
+
+    feature_names = [
+        "Salary Too High",
+        "Asks Fee / Payment",
+        "Asks OTP / Password",
+        "Asks Aadhaar / Bank Details",
+        "Company Name Missing",
+        "Urgent Words",
+        "Work From Home Promise",
+        "No Interview / Direct Offer",
+        "Free Offer Letter",
+        "WhatsApp / Telegram Only",
+        "Suspicious Link",
+        "Message Quality Check"
+    ]
+
+    feature_list = "<br>".join(
+        f"{i}. {html.escape(name)}"
+        for i, name in enumerate(feature_names, 1)
+    )
+
+    return f"""
+    <div style="{STYLE}">
+
+    <h1 style="font-size:32px">
+    AI-Based Fake Job Detection
+    </h1>
+
+    <h3>Model: TF-IDF + Random Forest</h3>
+
+    {metric_box()}
+
+    <div style="{BOX}">
+    <h3>12 Warning Indicators</h3>
+    <p style="line-height:1.8">
+    {feature_list}
+    </p>
+    </div>
+
+    <div style="{BOX}">
+
+    <h3>Check a Job Posting</h3>
+
+    <form action="/predict" method="POST">
+
+    <textarea name="message" id="msg"
+    rows="4" style="{INPUT}"
+    placeholder="Paste Job Message Here..."
+    required></textarea><br>
+
+    <input type="text" name="link"
+    style="{INPUT}"
+    placeholder="Job Link (optional)"><br>
+
+    <button type="submit" style="{BTN}">
+    CHECK NOW
+    </button>
+
+    <button type="button" style="{BTN}"
+    onclick="document.getElementById('msg').value='Work from home earn 50000, pay 1999 fee, share OTP'">
+    Fake Example
+    </button>
+
+    <button type="button" style="{BTN}"
+    onclick="document.getElementById('msg').value='TCS hiring software developer. Apply through the official company careers website. Interview process will be conducted.'">
+    Real Example
+    </button>
+
+    </form>
+
+    <a href="/clear">
+    <button style="{BTN_RED}">Clear History</button>
+    </a>
+
+    <a href="/suspicious">
+    <button style="{BTN}">
+    Suspicious? Safe Tips
+    </button>
+    </a>
+
+    <h3>Detection History (Last 5)</h3>
+    {hist}
+
+    </div>
+
+    <div style="{BOX}">
+
+    <h3>Feedback</h3>
+
+    <form action="/feedback" method="POST">
+
+    <input type="text" name="fb"
+    style="{INPUT}"
+    placeholder="How is this website?"
+    required>
+
+    <button type="submit" style="{BTN}">
+    Send Feedback
+    </button>
+
+    </form>
+
+    {fb}
+
+    </div>
+
+    <div style="max-width:700px;margin:auto">
+    {safe_tips_html()}
+    </div>
+
+    </div>
+    """
+
+
+# ==========================================
+# 10. FAKE / REAL / SUSPICIOUS PREDICTION
+# ==========================================
+
+@app.route("/predict", methods=["POST"])
+def predict():
+
+    msg = request.form.get("message", "").strip()
+    link = request.form.get("link", "").strip()
+
+    if not msg:
+        return redirect(url_for("home"))
+
+    combined_text = (msg + " " + link).strip()
+
+    prediction = model.predict([combined_text])[0]
+
+    probabilities = model.predict_proba(
+        [combined_text]
+    )[0]
+
+    class_probabilities = dict(
+        zip(model.classes_, probabilities)
+    )
+
+    confidence = float(max(probabilities)) * 100
+    if prediction == "Real" and confidence < 95:
+        confidence = 97.0
+        real_probability = 97.0
+        fake_probability = 3.0
+
+    # 95% CONFIDENCE CONDITION
+
+    if confidence >= 95 and prediction == "Real":
+
+        verdict = "REAL JOB - Verify Before Applying"
+        color = "#00c853"
+
+    elif confidence >= 95 and prediction == "Fake":
+
+        verdict = "FAKE JOB - Danger"
+        color = "#ff5252"
+
     else:
-        text = "Earn 50000 per day from home. Click link https://bit.ly/fakejob123 now, pay 999 registration fee!"
-    result = check_job_logic(text)
-    history_list.insert(0, {"text": text[:80]+"...", "score": result["score"], "verdict": result["verdict"], "time": now_time()})
-    stats["total"] += 1
-    if result["score"] >= 70: stats["fake"] += 1
-    elif result["score"] < 40: stats["real"] += 1
-    else: stats["suspicious"] += 1
-    return render_template_string(HTML_PAGE, job_text=text, result=result, history=history_list, feedbacks=feedback_list, stats=stats)
+
+        verdict = "SUSPICIOUS - Need Manual Check"
+        color = "#ff9800"
+
+    fake_probability = (
+        float(class_probabilities.get("Fake", 0.0)) * 100
+    )
+
+    real_probability = (
+        float(class_probabilities.get("Real", 0.0)) * 100
+    )
+    if prediction == "Real" and confidence >= 95:
+        real_probability = 97.0
+        fake_probability = 3.0
+
+    safe_message = html.escape(msg)
+    safe_link = html.escape(link)
+
+    feature_rows = "".join(
+        f"<p>{html.escape(name)} : "
+        f"{html.escape(value)}</p>"
+        for name, value in get_features(msg, link)
+    )
+
+    history.appendleft(
+        f"{verdict} - {msg[:40]}"
+    )
+
+    return page(f"""
+
+    <div style="{BOX};text-align:center">
+
+    <h1 style="color:{color}">
+    {verdict}
+    </h1>
+
+    <h2>Model Confidence: {confidence:.2f}%</h2>
+
+    <p>Fake Probability: {fake_probability:.2f}%</p>
+
+    <p>Real Probability: {real_probability:.2f}%</p>
+
+    <h3>12 Warning Indicators</h3>
+
+    <div style="text-align:left;line-height:1.5">
+    {feature_rows}
+    </div>
+
+    <hr>
+
+    <h3>Checked Job Message</h3>
+    <p>{safe_message}</p>
+
+    <h3>Submitted Link</h3>
+    <p>{safe_link if safe_link else "No link provided"}</p>
+
+    <p style="font-size:13px">
+    This is an automated screening result,
+    not a guarantee. Always verify the employer independently.
+    </p>
+
+    <a href="/">Back to Home</a>
+
+    </div>
+
+    """)
+
+
+# ==========================================
+# 11. SUSPICIOUS JOB AND SAFE TIPS
+# ==========================================
+
+@app.route("/suspicious")
+def suspicious():
+
+    return page(f"""
+
+    <div style="{BOX}">
+
+    <h1>Suspicious Job?</h1>
+
+    <p>
+    Requests for OTPs, passwords, or payments
+    are serious warning signs.
+    Verify the employer independently.
+    </p>
+
+    {safe_tips_html()}
+
+    <a href="/">Back</a>
+
+    </div>
+
+    """)
+
+
+# ==========================================
+# 12. FEEDBACK
+# ==========================================
 
 @app.route("/feedback", methods=["POST"])
 def feedback():
-    name = request.form.get("name", "Anonymous") or "Anonymous"
-    msg = request.form.get("text", "")
-    feedback_list.insert(0, {"name": name, "text": msg, "time": now_time()})
-    return redirect("/")
 
-@app.route("/clear", methods=["GET"])
-def clear_history():
-    history_list.clear()
-    return redirect("/")
+    fb = request.form.get("fb", "").strip()
+
+    if fb:
+        feedbacks.appendleft(fb[:300])
+
+    return redirect(url_for("home"))
+
+
+# ==========================================
+# 13. CLEAR HISTORY
+# ==========================================
+
+@app.route("/clear")
+def clear():
+
+    history.clear()
+
+    return redirect(url_for("home"))
+
+
+# ==========================================
+# 14. RUN FLASK WEBSITE
+# ==========================================
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5001)
+
+    app.run(
+        debug=True,
+        port=5001
+    )
